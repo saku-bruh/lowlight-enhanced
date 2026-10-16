@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build on macOS
+    runs-on: macos-26
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select Xcode Version
+        run: |
+          XCODE_APP="$(find /Applications -maxdepth 1 -name 'Xcode*.app' | sort -V | tail -n 1)"
+          if [ -n "$XCODE_APP" ]; then
+            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          fi
+
+      - name: Run Tests
+        run: swift test
+
+      - name: Build and Package Lowlight.app
+        run: |
+          chmod +x ./build.sh
+          ./build.sh
+
+      - name: Verify Application Bundle & Signature
+        run: |
+          test -d Lowlight.app
+          test -x Lowlight.app/Contents/MacOS/Lowlight
+          codesign --verify --deep --strict Lowlight.app
+
+      - name: Archive Application
+        run: |
+          ditto -c -k --keepParent Lowlight.app Lowlight-2.0.0.zip
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lowlight-2.0.0
+          path: Lowlight-2.0.0.zip
+          retention-days: 14
+
+      - name: Publish Release Assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Lowlight-2.0.0.zip
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -6,7 +6,7 @@ body:
     id: version
     attributes:
       label: Lowlight version
-      placeholder: 1.0.0 (shown at the bottom of the menu)
+      placeholder: 2.0.0 (shown at the bottom of the menu)
     validations:
       required: true
   - type: input
@@ -20,7 +20,7 @@ body:
     id: macos
     attributes:
       label: macOS version
-      placeholder: "26.6"
+      placeholder: "15.0"
     validations:
       required: true
   - type: textarea

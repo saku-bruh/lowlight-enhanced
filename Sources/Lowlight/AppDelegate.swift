@@ -3,19 +3,22 @@ import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let dimmer: Dimmer
+    private let scheduler: Scheduler
+    private lazy var scheduleSettingsController = ScheduleSettingsWindowController(scheduler: scheduler)
     private var statusItem: NSStatusItem!
-    private let slider = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
-    private let valueLabel = NSTextField(labelWithString: "")
+
+    private let titleLabel = NSTextField(labelWithString: "Level: Below min 10/20")
+    private let slider = NSSlider(value: 10, minValue: 0, maxValue: 21, target: nil, action: nil)
+    private var scheduleMenuItem: NSMenuItem!
+    private var scheduleSubmenu: NSMenu!
+    private var scheduleStatusItem: NSMenuItem!
+    private var scheduleFallbackItem: NSMenuItem!
+    private var openLocationSettingsItem: NSMenuItem!
     private var loginItem: NSMenuItem!
-    private var levelItems: [NSMenuItem] = []
-    private let levels = NSMenu()
-    private var stepItems: [NSMenuItem] = []
-    private var updateItem: NSMenuItem!
-    private let updater = Updater()
-    private var releaseURL: URL?
 
     init(dimmer: Dimmer) {
         self.dimmer = dimmer
+        self.scheduler = Scheduler(dimmer: dimmer)
         super.init()
     }
 
@@ -25,60 +28,213 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let menu = NSMenu()
         menu.delegate = self
-        let sliderItem = NSMenuItem()
-        sliderItem.view = makeSliderView()
-        menu.addItem(sliderItem)
-        buildLevels()
-        menu.addItem(withTitle: "Set Level", action: nil, keyEquivalent: "").submenu = levels
-        let steps = NSMenu()
-        for n in Dimmer.stepChoices {
-            let item = addItem(to: steps, "\(n)", #selector(pickSteps))
-            item.tag = n
-            stepItems.append(item)
-        }
-        menu.addItem(withTitle: "Steps Below Minimum", action: nil, keyEquivalent: "").submenu = steps
+
+        let headerItem = NSMenuItem()
+        headerItem.view = makeHeaderControlView()
+        menu.addItem(headerItem)
+
         menu.addItem(.separator())
-        updateItem = addItem(to: menu, "", #selector(openRelease))
-        updateItem.isHidden = true
+
+        scheduleMenuItem = NSMenuItem(title: "Schedule", action: nil, keyEquivalent: "")
+        scheduleSubmenu = NSMenu()
+        scheduleMenuItem.submenu = scheduleSubmenu
+        menu.addItem(scheduleMenuItem)
+
+        scheduleStatusItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        scheduleStatusItem.isEnabled = false
+        menu.addItem(scheduleStatusItem)
+
+        scheduleFallbackItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        scheduleFallbackItem.isEnabled = false
+        menu.addItem(scheduleFallbackItem)
+
+        openLocationSettingsItem = addItem(to: menu, "Open Location Settings…", #selector(openLocationSettings))
+
+        menu.addItem(.separator())
         loginItem = addItem(to: menu, "Open at Login", #selector(toggleLogin))
-        if Updater.currentVersion != nil {
-            addItem(to: menu, "Check for Updates\u{2026}", #selector(checkForUpdates))
-        }
-        addItem(to: menu, "Report an Issue\u{2026}", #selector(reportIssue))
         menu.addItem(.separator())
-        if let version = Updater.currentVersion {
-            let versionItem = NSMenuItem(title: "Lowlight \(version)", action: nil, keyEquivalent: "")
-            versionItem.isEnabled = false
-            menu.addItem(versionItem)
-        }
+        let versionItem = NSMenuItem(title: "Lowlight 2.0.0", action: nil, keyEquivalent: "")
+        versionItem.isEnabled = false
+        menu.addItem(versionItem)
         addItem(to: menu, "Quit Lowlight", #selector(quit), key: "q")
         statusItem.menu = menu
         LoginItem.migrateLegacyAgent()
 
-        dimmer.onUserTakeover = { [weak self] setting in
-            UserDefaults.standard.set(setting.position, forKey: "position")
-            self?.show(setting)
+        dimmer.onStateUpdate = { [weak self] in
+            DispatchQueue.main.async {
+                self?.updateUI()
+            }
         }
 
-        let saved = UserDefaults.standard.object(forKey: "position") as? Double
-        if let saved, case .sub = Setting(position: saved) {
-            dimmer.apply(Setting(position: saved))
+        dimmer.onExternalChange = { [weak self] pos in
+            DispatchQueue.main.async {
+                self?.scheduler.userMovedSlider(to: pos)
+            }
         }
-        show(currentSetting)
 
-        updater.onUpdate = { [weak self] release in
-            self?.releaseURL = release.url
-            self?.updateItem.title = "Update Available: \(release.version)"
-            self?.updateItem.isHidden = false
+        scheduler.onScheduleUpdate = { [weak self] in
+            DispatchQueue.main.async {
+                self?.updateUI()
+                self?.updateScheduleUI()
+            }
         }
-        updater.start()
+
+        updateUI()
+        updateScheduleUI()
 
         let defaults = UserDefaults.standard
-        if saved != nil { defaults.set(true, forKey: "didOnboard") }
         if !defaults.bool(forKey: "didOnboard") ||
             (isInstalled && defaults.bool(forKey: "needsLoginOffer") && !LoginItem.isEnabled) {
             DispatchQueue.main.async { self.onboard() }
         }
+    }
+
+    private func makeHeaderControlView() -> NSView {
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 68))
+
+        titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        titleLabel.textColor = .labelColor
+        titleLabel.frame = NSRect(x: 14, y: 44, width: 252, height: 18)
+
+        slider.frame = NSRect(x: 14, y: 22, width: 252, height: 20)
+        slider.minValue = 0
+        slider.maxValue = 21
+        slider.numberOfTickMarks = 0
+        slider.isContinuous = true
+        slider.target = self
+        slider.action = #selector(sliderMoved)
+        slider.doubleValue = Double(dimmer.position)
+
+        let offLabel = NSTextField(labelWithString: "Off")
+        offLabel.font = .systemFont(ofSize: 9.5)
+        offLabel.textColor = .tertiaryLabelColor
+        offLabel.frame = NSRect(x: 14, y: 4, width: 40, height: 14)
+
+        let subLabel = NSTextField(labelWithString: "Below min (1–20)")
+        subLabel.font = .systemFont(ofSize: 9.5)
+        subLabel.textColor = .tertiaryLabelColor
+        subLabel.alignment = .center
+        subLabel.frame = NSRect(x: 65, y: 4, width: 140, height: 14)
+
+        let sysLabel = NSTextField(labelWithString: "System")
+        sysLabel.font = .systemFont(ofSize: 9.5)
+        sysLabel.textColor = .tertiaryLabelColor
+        sysLabel.alignment = .right
+        sysLabel.frame = NSRect(x: 210, y: 4, width: 56, height: 14)
+
+        [titleLabel, slider, offLabel, subLabel, sysLabel].forEach(view.addSubview)
+        return view
+    }
+
+    private func updateUI() {
+        slider.doubleValue = Double(dimmer.position)
+        titleLabel.stringValue = "Level: \(dimmer.levelLabel)"
+    }
+
+    private func updateScheduleUI() {
+        switch scheduler.mode {
+        case .off:
+            scheduleMenuItem.title = "Schedule: Off"
+            scheduleMenuItem.state = .off
+        case .custom:
+            scheduleMenuItem.title = "Schedule: Custom (\(scheduler.formattedCustomRange))"
+            scheduleMenuItem.state = .on
+        case .sunsetToSunrise:
+            scheduleMenuItem.title = "Schedule: Sunset – Sunrise"
+            scheduleMenuItem.state = .on
+        }
+
+        scheduleSubmenu.removeAllItems()
+
+        let offItem = NSMenuItem(title: "Off", action: #selector(selectScheduleModeOff), keyEquivalent: "")
+        offItem.target = self
+        offItem.state = (scheduler.mode == .off) ? .on : .off
+        scheduleSubmenu.addItem(offItem)
+
+        let sunsetItem = NSMenuItem(title: "Sunset to Sunrise", action: #selector(selectScheduleModeSunset), keyEquivalent: "")
+        sunsetItem.target = self
+        sunsetItem.state = (scheduler.mode == .sunsetToSunrise) ? .on : .off
+        scheduleSubmenu.addItem(sunsetItem)
+
+        let customItem = NSMenuItem(title: "Custom (\(scheduler.formattedCustomRange))", action: #selector(selectScheduleModeCustom), keyEquivalent: "")
+        customItem.target = self
+        customItem.state = (scheduler.mode == .custom) ? .on : .off
+        scheduleSubmenu.addItem(customItem)
+
+        scheduleSubmenu.addItem(.separator())
+        let editItem = NSMenuItem(title: "Edit Custom Hours…", action: #selector(openScheduleSettings), keyEquivalent: "")
+        editItem.target = self
+        scheduleSubmenu.addItem(editItem)
+
+        if scheduler.mode == .sunsetToSunrise {
+            if let solarTimes = scheduler.solarTimesSummary {
+                scheduleStatusItem.title = "    " + solarTimes
+                scheduleStatusItem.isHidden = false
+                scheduleFallbackItem.isHidden = true
+                openLocationSettingsItem.isHidden = true
+            } else if LocationManager.shared.isDenied {
+                scheduleStatusItem.title = "    Location denied"
+                scheduleStatusItem.isHidden = false
+                scheduleFallbackItem.title = "    Location unavailable, using \(scheduler.formattedCustomRange)"
+                scheduleFallbackItem.isHidden = false
+                openLocationSettingsItem.isHidden = false
+            } else {
+                scheduleStatusItem.title = "    Waiting for location"
+                scheduleStatusItem.isHidden = false
+                scheduleFallbackItem.title = "    Location unavailable, using \(scheduler.formattedCustomRange)"
+                scheduleFallbackItem.isHidden = false
+                openLocationSettingsItem.isHidden = true
+            }
+        } else {
+            scheduleStatusItem.isHidden = true
+            scheduleFallbackItem.isHidden = true
+            openLocationSettingsItem.isHidden = true
+        }
+    }
+
+    @objc private func selectScheduleModeOff() {
+        scheduler.mode = .off
+        updateScheduleUI()
+        updateUI()
+    }
+
+    @objc private func selectScheduleModeSunset() {
+        scheduler.mode = .sunsetToSunrise
+        updateScheduleUI()
+        updateUI()
+    }
+
+    @objc private func selectScheduleModeCustom() {
+        scheduler.mode = .custom
+        updateScheduleUI()
+        updateUI()
+    }
+
+    @objc private func openScheduleSettings() {
+        scheduleSettingsController.showSettings()
+    }
+
+    @objc private func openLocationSettings() {
+        LocationManager.openLocationSettings()
+    }
+
+    @objc private func sliderMoved() {
+        let rounded = max(0, min(21, Int(slider.doubleValue.rounded())))
+        if slider.doubleValue != Double(rounded) {
+            slider.doubleValue = Double(rounded)
+        }
+        if rounded != dimmer.position {
+            dimmer.position = rounded
+            titleLabel.stringValue = "Level: \(dimmer.levelLabel)"
+            scheduler.userMovedSlider(to: rounded)
+        }
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        dimmer.syncWithHardware()
+        updateUI()
+        updateScheduleUI()
+        loginItem.state = LoginItem.isEnabled ? .on : .off
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -91,8 +247,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         UserDefaults.standard.set(!isInstalled, forKey: "needsLoginOffer")
         NSApp.activate()
         let alert = NSAlert()
-        alert.messageText = "Lowlight is in your menu bar"
-        alert.informativeText = "Click the moon icon in the menu bar to dim the keyboard backlight below the macOS minimum. If you can't see it, open Lowlight again to show the menu."
+        alert.messageText = "Lowlight is active in your menu bar"
+        alert.informativeText = "Lowlight controls your MacBook keyboard backlight with discrete steps below Apple's minimum."
         if isInstalled {
             alert.showsSuppressionButton = true
             alert.suppressionButton?.title = "Open at Login"
@@ -139,89 +295,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        UserDefaults.standard.set(currentSetting.position, forKey: "position")
         dimmer.releaseToFloor()
         LoginItem.removeLegacyAgent()
-    }
-
-    func menuWillOpen(_ menu: NSMenu) {
-        show(currentSetting)
-        loginItem.state = LoginItem.isEnabled ? .on : .off
-        stepItems.forEach { $0.state = $0.tag == Dimmer.subSteps ? .on : .off }
-    }
-
-    private var currentSetting: Setting {
-        if case .sub = dimmer.setting { return dimmer.setting }
-        return dimmer.systemSetting
-    }
-
-    private func makeSliderView() -> NSView {
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 58))
-        let title = NSTextField(labelWithString: "Keyboard Backlight")
-        title.font = .menuFont(ofSize: 0)
-        title.textColor = .secondaryLabelColor
-        title.frame = NSRect(x: 14, y: 34, width: 140, height: 18)
-        valueLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-        valueLabel.alignment = .right
-        valueLabel.frame = NSRect(x: 136, y: 34, width: 110, height: 18)
-        slider.frame = NSRect(x: 14, y: 6, width: 232, height: 24)
-        slider.setAccessibilityLabel("Keyboard Backlight")
-        slider.isContinuous = true
-        slider.target = self
-        slider.action = #selector(sliderMoved)
-        [title, valueLabel, slider].forEach(view.addSubview)
-        return view
-    }
-
-    private func show(_ setting: Setting) {
-        slider.doubleValue = setting.position
-        valueLabel.stringValue = setting.label
-        slider.setAccessibilityValueDescription(setting.spokenLabel)
-        markLevel(setting)
-    }
-
-    private func buildLevels() {
-        levels.removeAllItems()
-        levelItems = ([Setting.off] + (1...Dimmer.subSteps).map(Setting.sub)).map { setting in
-            let item = addItem(to: levels, setting.menuTitle, #selector(pickLevel))
-            item.representedObject = setting.position
-            return item
-        }
-    }
-
-    private func markLevel(_ setting: Setting) {
-        levelItems.forEach { $0.state = $0.representedObject as? Double == setting.position ? .on : .off }
-    }
-
-    @objc private func sliderMoved() {
-        let setting = Setting(position: slider.doubleValue)
-        valueLabel.stringValue = setting.label
-        slider.setAccessibilityValueDescription(setting.spokenLabel)
-        markLevel(setting)
-        guard setting != currentSetting else { return }
-        dimmer.apply(setting)
-        UserDefaults.standard.set(setting.position, forKey: "position")
-    }
-
-    @objc private func pickLevel(_ sender: NSMenuItem) {
-        guard let position = sender.representedObject as? Double else { return }
-        let setting = Setting(position: position)
-        dimmer.apply(setting)
-        UserDefaults.standard.set(position, forKey: "position")
-        show(setting)
-    }
-
-    @objc private func pickSteps(_ sender: NSMenuItem) {
-        guard sender.tag != Dimmer.subSteps else { return }
-        let position = currentSetting.position
-        Dimmer.subSteps = sender.tag
-        buildLevels()
-        let setting = Setting(position: position)
-        if case .sub = setting {
-            dimmer.apply(setting)
-            UserDefaults.standard.set(setting.position, forKey: "position")
-        }
-        show(currentSetting)
     }
 
     @objc private func toggleLogin() {
@@ -239,18 +314,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if alert.runModal() == .alertFirstButtonReturn {
             SMAppService.openSystemSettingsLoginItems()
         }
-    }
-
-    @objc private func openRelease() {
-        if let releaseURL { NSWorkspace.shared.open(releaseURL) }
-    }
-
-    @objc private func checkForUpdates() {
-        updater.check(manual: true)
-    }
-
-    @objc private func reportIssue() {
-        NSWorkspace.shared.open(Links.newIssue)
     }
 
     @objc private func quit() {

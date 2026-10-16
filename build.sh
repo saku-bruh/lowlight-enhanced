@@ -8,7 +8,7 @@ BUNDLE_ID="dev.isaacharper.lowlight"
 IDENTITY="${LOWLIGHT_SIGN_IDENTITY:-}"
 TAG="$(git -C "$ROOT" describe --tags --abbrev=0 2>/dev/null || true)"
 TAG="${TAG#v}"
-VERSION="${LOWLIGHT_VERSION:-${TAG:-1.0.0}}"
+VERSION="${LOWLIGHT_VERSION:-2.0.0}"
 BUILD="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
 
 echo "==> Building (release)"
@@ -36,9 +36,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
     <key>CFBundleVersion</key><string>$BUILD</string>
-    <key>LSMinimumSystemVersion</key><string>26.0</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>LSUIElement</key><true/>
+    <key>NSLocationWhenInUseUsageDescription</key><string>Lowlight uses your location to calculate local sunrise and sunset times for the schedule.</string>
+    <key>NSLocationUsageDescription</key><string>Lowlight uses your location to calculate local sunrise and sunset times for the schedule.</string>
     <key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 Isaac Harper. MIT License.</string>
 </dict>
 </plist>
@@ -78,5 +80,5 @@ codesign --verify --strict "$APP"
 
 echo "==> Done: $APP"
 if launchctl print "gui/$(id -u)/$BUNDLE_ID" >/dev/null 2>&1; then
-    launchctl kickstart "gui/$(id -u)/$BUNDLE_ID" && echo "    Restarted the login agent"
+    launchctl kickstart "gui/$(id -u)/$BUNDLE_ID" 2>/dev/null && echo "    Restarted the login agent" || true
 fi

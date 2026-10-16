@@ -2,16 +2,17 @@
 
 Dim your MacBook keyboard backlight below the lowest setting macOS allows.
 
-A menu bar slider with steps under the macOS minimum and the normal range above it. Pick anywhere from 2 to 20 steps from Steps Below Minimum in the menu (10 by default). Changing keyboard brightness in Control Center takes back over. To turn the backlight off from a step below the minimum, use Lowlight's slider.
+A native menu bar slider with Off, 20 discrete steps below the macOS minimum, and System (Apple) mode. Automatically adapts to the host macOS system appearance (including macOS 26 Tahoe styling when built with the macOS 26 SDK).
 
-Automatic keyboard brightness keeps working. Lowlight pauses it only while holding a step below the minimum, and turns it back on when you return to the normal range, turn the backlight off, or quit.
+Also includes a Night Shift-style schedule (Off, Custom, or Sunset to Sunrise) to automatically dim the keyboard backlight. Sunset to Sunrise calculates solar times locally and requires Location Services permission to determine your approximate location.
 
-<img src="docs/menu.png" width="263" alt="Lowlight menu">
+Automatic keyboard brightness keeps working when in System mode. Lowlight steps aside when you return to System, turn the backlight off, or quit.
 
 ## Requirements
 
 - Apple Silicon MacBook
-- macOS 26
+- macOS 15 (Sequoia) or later
+- Location Services enabled (for Sunset to Sunrise schedule)
 
 ## Install
 
@@ -19,15 +20,13 @@ Automatic keyboard brightness keeps working. Lowlight pauses it only while holdi
 brew install --cask isaac-harper/tap/lowlight
 ```
 
-Or download the latest zip from [Releases](https://github.com/Isaac-Harper/lowlight/releases/latest), unzip it, and move `Lowlight.app` to Applications.
+Or download the latest release (v2.0.0) from Releases, unzip it, and move `Lowlight.app` to Applications.
 
-## Updates
-
-Lowlight checks GitHub for a new version at launch and once a day. The request carries only the app version.
+Because builds are ad-hoc signed (not notarized), right-click > Open the first time, or run `xattr -cr /Applications/Lowlight.app`.
 
 ## Compatibility
 
-Tested on an M5 MacBook Air. Other Apple Silicon MacBooks should work. If yours doesn't, [open an issue](https://github.com/Isaac-Harper/lowlight/issues/new/choose) with your model.
+Tested on Apple Silicon MacBooks.
 
 ## Build
 

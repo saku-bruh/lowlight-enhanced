@@ -2,10 +2,11 @@ import Foundation
 import IOKit
 
 final class Backlight {
-    static let floorBrightness: Float = 0.001
+    static let nativeMinBrightness: Float = 0.0625
     static let slowestFadeMs = 65_535
 
     private typealias GetF = @convention(c) (AnyObject, Selector, UInt64) -> Float
+    private typealias SetF = @convention(c) (AnyObject, Selector, Float, UInt64) -> Bool
     private typealias GetD = @convention(c) (AnyObject, Selector, UInt64) -> Double
     private typealias SetFade = @convention(c) (AnyObject, Selector, Float, Int32, Bool, UInt64) -> Bool
     private typealias GetB = @convention(c) (AnyObject, Selector, UInt64) -> Bool
@@ -14,13 +15,14 @@ final class Backlight {
     private let client: NSObject
     private let keyboard: UInt64
     private let getBrightness: GetF
+    private let setBrightnessMethod: SetF
     private let setFade: SetFade
     private let getIdleDimTime: GetD
     private let pwm: io_service_t
     private let rootDomain: io_service_t
-    private(set) var lastTarget: Float = 0
 
     private let selBrightness = NSSelectorFromString("brightnessForKeyboard:")
+    private let selSetBrightness = NSSelectorFromString("setBrightness:forKeyboard:")
     private let selFade = NSSelectorFromString("setBrightness:fadeSpeed:commit:forKeyboard:")
     private let selIdleDimTime = NSSelectorFromString("idleDimTimeForKeyboard:")
     private let selAutoEnabled = NSSelectorFromString("isAutoBrightnessEnabledForKeyboard:")
@@ -34,7 +36,9 @@ final class Backlight {
               let ids = client.perform(NSSelectorFromString("copyKeyboardBacklightIDs"))?
                 .takeRetainedValue() as? [NSNumber],
               let first = ids.first,
-              client.responds(to: selBrightness), client.responds(to: selFade),
+              client.responds(to: selBrightness),
+              client.responds(to: selSetBrightness),
+              client.responds(to: selFade),
               client.responds(to: selIdleDimTime) else { return nil }
         let pwm = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("kbd-backlight"))
         guard pwm != 0 else { return nil }
@@ -42,11 +46,11 @@ final class Backlight {
         self.client = client
         self.keyboard = first.uint64Value
         self.getBrightness = unsafeBitCast(client.method(for: selBrightness), to: GetF.self)
+        self.setBrightnessMethod = unsafeBitCast(client.method(for: selSetBrightness), to: SetF.self)
         self.setFade = unsafeBitCast(client.method(for: selFade), to: SetFade.self)
         self.getIdleDimTime = unsafeBitCast(client.method(for: selIdleDimTime), to: GetD.self)
         self.pwm = pwm
         self.rootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("IOPMrootDomain"))
-        self.lastTarget = brightness
     }
 
     deinit {
@@ -56,21 +60,19 @@ final class Backlight {
 
     var brightness: Float { getBrightness(client, selBrightness, keyboard) }
 
-    // A fade toward the target already being faded to is ignored, so brake first.
-    func fade(to value: Float, ms: Int, commit: Bool) {
-        if value == lastTarget {
-            let away: Float = value == 0 ? Backlight.floorBrightness : 0
-            _ = setFade(client, selFade, away, Int32(Backlight.slowestFadeMs), false, keyboard)
-        }
-        _ = setFade(client, selFade, value, Int32(clamping: ms), commit, keyboard)
-        lastTarget = value
+    func setNative(_ value: Float) {
+        let clamped = value <= 0 ? 0 : max(Backlight.nativeMinBrightness, min(1.0, value))
+        _ = setBrightnessMethod(client, selSetBrightness, clamped, keyboard)
     }
 
-    func set(_ value: Float) { fade(to: value, ms: 0, commit: true) }
+    func fade(to value: Float, ms: Int, commit: Bool) {
+        _ = setFade(client, selFade, value, Int32(clamping: ms), commit, keyboard)
+    }
 
     var duty: Int? {
         guard (property("enabled") as? Bool) == true,
-              let high = (property("high-period") as? NSNumber)?.intValue else { return nil }
+              let high = (property("high-period") as? NSNumber)?.intValue,
+              high >= 0 && high <= 10_000 else { return nil }
         return high
     }
 
@@ -89,16 +91,19 @@ final class Backlight {
             .takeRetainedValue() as? Bool) == true
     }
 
-    // Ambient adjustments read as a user change and break the hold, so it is paused while holding.
     var isAutoBrightnessEnabled: Bool {
         get {
             guard client.responds(to: selAutoEnabled) else { return false }
             return unsafeBitCast(client.method(for: selAutoEnabled), to: GetB.self)(client, selAutoEnabled, keyboard)
         }
         set {
-            guard client.responds(to: selEnableAuto) else { return }
-            _ = unsafeBitCast(client.method(for: selEnableAuto), to: SetB.self)(client, selEnableAuto, newValue, keyboard)
+            setAutoBrightnessEnabled(newValue)
         }
+    }
+
+    func setAutoBrightnessEnabled(_ newValue: Bool) {
+        guard client.responds(to: selEnableAuto) else { return }
+        _ = unsafeBitCast(client.method(for: selEnableAuto), to: SetB.self)(client, selEnableAuto, newValue, keyboard)
     }
 
     private func property(_ key: String) -> Any? {

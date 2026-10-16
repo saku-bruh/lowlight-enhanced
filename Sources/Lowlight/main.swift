@@ -22,14 +22,10 @@ guard let backlight = Backlight() else {
         if loginOn {
             alert.informativeText += " Open at Login has been turned off."
         }
-        if let version = Updater.currentVersion {
-            alert.informativeText += "\n\nLowlight \(version)"
-        }
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.0"
+        alert.informativeText += "\n\nLowlight \(version)"
         alert.addButton(withTitle: "Quit")
-        alert.addButton(withTitle: "Report an Issue")
-        if alert.runModal() == .alertSecondButtonReturn {
-            NSWorkspace.shared.open(Links.newIssue)
-        }
+        _ = alert.runModal()
         if loginOn {
             LoginItem.setEnabled(false)
             LoginItem.removeLegacyAgent()
