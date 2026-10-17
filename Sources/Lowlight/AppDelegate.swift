@@ -223,15 +223,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if slider.doubleValue != Double(rounded) {
             slider.doubleValue = Double(rounded)
         }
-        if rounded != dimmer.position {
-            dimmer.position = rounded
-            titleLabel.stringValue = "Level: \(dimmer.levelLabel)"
-            scheduler.userMovedSlider(to: rounded)
-        }
+        dimmer.position = rounded
+        titleLabel.stringValue = "Level: \(dimmer.levelLabel)"
+        scheduler.userMovedSlider(to: rounded)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        dimmer.syncWithHardware()
+        dimmer.refreshSystemStatus()
         updateUI()
         updateScheduleUI()
         loginItem.state = LoginItem.isEnabled ? .on : .off

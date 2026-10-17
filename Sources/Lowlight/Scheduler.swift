@@ -156,12 +156,12 @@ final class Scheduler {
         // Location callbacks
         LocationManager.shared.onLocationUpdated = { [weak self] _ in
             DispatchQueue.main.async {
-                self?.scheduleSettingChanged()
+                self?.locationUpdated()
             }
         }
         LocationManager.shared.onAuthorizationChanged = { [weak self] _ in
             DispatchQueue.main.async {
-                self?.scheduleSettingChanged()
+                self?.locationUpdated()
             }
         }
 
@@ -316,6 +316,13 @@ final class Scheduler {
 
     // MARK: - Recomputation Triggers
 
+    private func locationUpdated() {
+        guard isEnabled else { return }
+        evaluateBoundaryTransition(force: false)
+        armBoundaryTimer()
+        onScheduleUpdate?()
+    }
+
     func scheduleSettingChanged() {
         if isEnabled {
             let currentInWindow = isInWindow()
@@ -349,15 +356,7 @@ final class Scheduler {
         if mode == .sunsetToSunrise {
             LocationManager.shared.refreshLocation()
         }
-        let now = Date()
-        let boundaryPassed: Bool
-        if let expected = nextExpectedBoundaryDate {
-            boundaryPassed = now >= expected
-        } else {
-            boundaryPassed = true
-        }
-
-        evaluateBoundaryTransition(force: boundaryPassed)
+        evaluateBoundaryTransition(force: false)
         armBoundaryTimer()
     }
 

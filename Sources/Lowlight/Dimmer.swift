@@ -51,6 +51,9 @@ final class Dimmer {
     private var suspended = false
     private var wasIdle = false
     private var globalEventMonitor: Any?
+    private var postWakeTimers: [Timer] = []
+    private var wakeTime: Date = Date()
+    private var wakeWorkItem: DispatchWorkItem?
 
     // MARK: - System State Persistence
 
@@ -59,13 +62,14 @@ final class Dimmer {
 
     var savedSystemBrightness: Float {
         get {
-            let val = UserDefaults.standard.float(forKey: Dimmer.keySystemBrightness)
-            return (val > 0.001) ? val : 0.5
+            if UserDefaults.standard.object(forKey: Dimmer.keySystemBrightness) == nil {
+                return 0.5
+            }
+            return max(0.0, min(1.0, UserDefaults.standard.float(forKey: Dimmer.keySystemBrightness)))
         }
         set {
-            if newValue > 0.001 {
-                UserDefaults.standard.set(newValue, forKey: Dimmer.keySystemBrightness)
-            }
+            let clamped = max(0.0, min(1.0, newValue))
+            UserDefaults.standard.set(clamped, forKey: Dimmer.keySystemBrightness)
         }
     }
 
@@ -144,17 +148,19 @@ final class Dimmer {
         let nc = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
             nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                self?.reapplyCurrentSetting()
+                self?.handleWakeOrUnlockEvent()
             }
         }
         DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in
-            self?.reapplyCurrentSetting()
+            self?.handleWakeOrUnlockEvent()
         }
 
         nc.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.cancelPostWakeChecks()
             self?.suspend(true)
         }
         nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.cancelPostWakeChecks()
             self?.suspend(true)
         }
 
@@ -162,6 +168,7 @@ final class Dimmer {
         globalEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] _ in
             guard let self, self.wasIdle else { return }
             self.wasIdle = false
+            self.wakeTime = Date()
             self.reapplyCurrentSetting()
         }
 
@@ -170,6 +177,9 @@ final class Dimmer {
     }
 
     deinit {
+        wakeWorkItem?.cancel()
+        wakeWorkItem = nil
+        cancelPostWakeChecks()
         if let monitor = globalEventMonitor {
             NSEvent.removeMonitor(monitor)
         }
@@ -208,16 +218,24 @@ final class Dimmer {
         return closestStep
     }
 
+    // MARK: - Read-Only Status Refresh
+
+    func refreshSystemStatus() {
+        guard setting == .system else { return }
+        savedSystemBrightness = backlight.brightness
+        savedSystemAutoEnabled = backlight.isAutoBrightnessEnabled
+    }
+
     // MARK: - Level Control
 
     func applySetting(_ newSetting: Setting, isLaunch: Bool = false) {
-        let wasSub: Bool
-        if case .sub = setting { wasSub = true } else { wasSub = false }
-
+        suspended = false
+        wasIdle = false
+        wakeTime = Date()
         // Capture system state only when leaving System mode
         if setting == .system && newSetting != .system {
             let curB = backlight.brightness
-            if curB > 0.001 {
+            if curB > 0.08 {
                 savedSystemBrightness = curB
             }
             savedSystemAutoEnabled = backlight.isAutoBrightnessEnabled
@@ -234,10 +252,12 @@ final class Dimmer {
 
         switch newSetting {
         case .off:
+            cancelPostWakeChecks()
             stopHold()
             backlight.setNative(0)
 
         case .sub(let step):
+            cancelPostWakeChecks()
             targetDuty = duty(for: step)
             motion = .none
 
@@ -248,24 +268,18 @@ final class Dimmer {
                 )
             }
 
-            if !wasSub {
-                // Wake up hardware directly towards target duty without flashing to Apple's minimum
-                let span = max(1, floorDuty - 2)
-                let ms = Int(Dimmer.approachMs * Double(span) / Double(max(1, targetDuty - 2)))
-                fade(.fastUp, to: Backlight.nativeMinBrightness, ms: ms, commit: true)
-            }
-
-            schedule(wasSub ? 0.04 : 0.08)
+            let span = max(1, floorDuty - 2)
+            let ms = Int(Dimmer.approachMs * Double(span) / Double(max(1, targetDuty - 2)))
+            fade(.fastUp, to: Backlight.nativeMinBrightness, ms: ms, commit: true)
+            schedule(0.04)
 
         case .system:
-            // 1. Cancel pending fades and timers first
+            cancelPostWakeChecks()
             stopHold()
 
-            // 2. Set the brightness % with a normal committed set
             let target = max(Backlight.nativeMinBrightness, min(1.0, savedSystemBrightness))
             fade(.none, to: target, ms: 200, commit: true)
 
-            // 3. Restore auto on/off state exactly as it was (and re-arm system controller if auto was on)
             if savedSystemAutoEnabled {
                 backlight.setAutoBrightnessEnabled(false)
                 usleep(50_000)
@@ -274,7 +288,6 @@ final class Dimmer {
                 backlight.setAutoBrightnessEnabled(false)
             }
 
-            // 4. Read the real value back and use it as the source of truth
             let realB = backlight.brightness
             if realB > 0.001 {
                 savedSystemBrightness = realB
@@ -296,86 +309,94 @@ final class Dimmer {
     }
 
     private func reapplyCurrentSetting() {
+        suspended = false
         switch setting {
         case .off:
-            backlight.setAutoBrightnessEnabled(false)
+            if backlight.isAutoBrightnessEnabled {
+                backlight.setAutoBrightnessEnabled(false)
+            }
             backlight.setNative(0)
         case .sub(let step):
-            backlight.setAutoBrightnessEnabled(false)
+            if backlight.isAutoBrightnessEnabled {
+                backlight.setAutoBrightnessEnabled(false)
+            }
             targetDuty = duty(for: step)
             motion = .none
-            fade(.fastUp, to: Backlight.nativeMinBrightness, ms: 800, commit: true)
-            schedule(0.08)
+            let span = max(1, floorDuty - 2)
+            let ms = Int(Dimmer.approachMs * Double(span) / Double(max(1, targetDuty - 2)))
+            fade(.fastUp, to: Backlight.nativeMinBrightness, ms: ms, commit: true)
+            schedule(0.04)
         case .system:
-            let b = backlight.brightness
-            if b > 0.001 {
-                savedSystemBrightness = b
-            }
-            savedSystemAutoEnabled = backlight.isAutoBrightnessEnabled
+            break
         }
         onStateUpdate?()
     }
 
-    // MARK: - Read-Only Hardware Sync (Refreshed on menu open)
+    // MARK: - Post-Wake Recovery Checks
 
-    func syncWithHardware() {
-        // Don't let keyboard idle timeout flip the label to Off
-        let isIdle = backlight.isIdleDimmed
-        if isIdle { return }
+    private func handleWakeOrUnlockEvent() {
+        guard setting != .system else { return }
+        wakeTime = Date()
+        wasIdle = false
+        wakeWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.setting != .system else { return }
+            self.reapplyCurrentSetting()
+            self.schedulePostWakeChecks()
+        }
+        wakeWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
+    }
 
-        let b = backlight.brightness
-        let auto = backlight.isAutoBrightnessEnabled
+    private func schedulePostWakeChecks() {
+        cancelPostWakeChecks()
+        guard setting != .system else { return }
 
-        if setting == .system {
-            if b > 0.001 {
-                savedSystemBrightness = b
+        let delays: [TimeInterval] = [0.8, 2.0, 4.0, 8.0, 12.0]
+        for delay in delays {
+            let t = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+                self?.performPostWakeCheck()
             }
-            savedSystemAutoEnabled = auto
+            t.tolerance = 0.2
+            RunLoop.main.add(t, forMode: .common)
+            postWakeTimers.append(t)
         }
+    }
 
-        let detected: Setting
+    private func cancelPostWakeChecks() {
+        for t in postWakeTimers { t.invalidate() }
+        postWakeTimers.removeAll()
+    }
 
-        if b >= Backlight.nativeMinBrightness - 0.005 {
-            detected = .system
-        } else if case .sub = setting {
-            // While actively holding a sub-step, Lowlight controls the backlight.
-            // CoreBrightness is at 0.0 as expected; remain on current sub-step.
-            return
-        } else if b <= 0.001 {
-            // Brightness is 0 and we are not in a sub-step -> Off
-            detected = .off
-        } else {
-            // Real level between 0 and Apple's minimum: find closest step
-            let fraction = Double(b / Backlight.nativeMinBrightness)
-            let s = Dimmer.step(forFraction: fraction)
-            detected = .sub(s)
-        }
+    private func performPostWakeCheck() {
+        guard setting != .system else { return }
 
-        if detected == .system && setting != .system {
-            if b > 0.001 {
-                savedSystemBrightness = b
+        let realAuto = backlight.isAutoBrightnessEnabled
+        let realLevel = backlight.brightness
+
+        switch setting {
+        case .off:
+            if realAuto || realLevel > 0.001 {
+                reapplyCurrentSetting()
             }
-            savedSystemAutoEnabled = auto
+        case .sub(let step):
+            var needsReapply = false
+            if realAuto {
+                backlight.setAutoBrightnessEnabled(false)
+                needsReapply = true
+            }
+            let currentDuty = backlight.duty ?? 0
+            let expectedDuty = duty(for: step)
+            if currentDuty == 0 || abs(currentDuty - expectedDuty) > 5 || needsReapply {
+                reapplyCurrentSetting()
+            }
+        case .system:
+            break
         }
-
-        guard detected != setting else {
-            onStateUpdate?()
-            return
-        }
-
-        // Read-only synchronization: update state, slider, and label without writing to hardware
-        if case .sub = setting, detected != setting {
-            stopHold()
-        }
-
-        setting = detected
-        UserDefaults.standard.set(detected.position, forKey: "sliderPosition")
-
-        onStateUpdate?()
-        onExternalChange?(detected.position)
     }
 
     func releaseToFloor() {
+        cancelPostWakeChecks()
         stopHold()
         guard setting != .system else { return }
 
@@ -394,12 +415,18 @@ final class Dimmer {
     private func suspend(_ on: Bool) {
         suspended = on
         if on {
+            wakeWorkItem?.cancel()
+            wakeWorkItem = nil
+            cancelPostWakeChecks()
             timer?.invalidate()
             timer = nil
+            if setting != .system {
+                backlight.setNative(0)
+            }
         } else {
             if case .sub = setting {
                 motion = .none
-                schedule(0.08)
+                schedule(0.04)
             }
         }
     }
@@ -433,15 +460,14 @@ final class Dimmer {
             return
         }
 
-        // Idle timeout detection: Do not fight macOS while keyboard is idle
-        if backlight.isIdleDimmed {
+        let isRecentlyAwoken = Date().timeIntervalSince(wakeTime) < 5.0
+        if !isRecentlyAwoken && backlight.isIdleDimmed {
             wasIdle = true
             motion = .none
             schedule(0.5)
             return
         }
 
-        // Return from idle: restore chosen step once
         if wasIdle {
             wasIdle = false
             reapplyCurrentSetting()
@@ -449,8 +475,12 @@ final class Dimmer {
         }
 
         guard let d = backlight.duty else {
-            fade(.fastUp, to: Backlight.nativeMinBrightness, ms: 800, commit: true)
-            schedule(0.05)
+            if motion != .fastUp {
+                let span = max(1, floorDuty - 2)
+                let ms = Int(Dimmer.approachMs * Double(span) / Double(max(1, targetDuty - 2)))
+                fade(.fastUp, to: Backlight.nativeMinBrightness, ms: ms, commit: true)
+            }
+            schedule(0.15)
             return
         }
 
@@ -459,7 +489,9 @@ final class Dimmer {
             if motion != .slowDown {
                 fade(.slowDown, to: 0, ms: Backlight.slowestFadeMs)
             }
-            // Steady state hold: monitor duty without writing
+            if backlight.isAutoBrightnessEnabled {
+                backlight.setAutoBrightnessEnabled(false)
+            }
             schedule(1.0)
         } else if err > 0 {
             let ms = Int(Dimmer.approachMs * Double(d) / Double(err))
