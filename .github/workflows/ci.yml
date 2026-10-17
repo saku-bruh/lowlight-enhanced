@@ -52,20 +52,20 @@ jobs:
 
       - name: Archive Application
         run: |
-          ditto -c -k --keepParent Lowlight.app Lowlight-2.0.0.zip
+          ditto -c -k --keepParent Lowlight.app Lowlight.zip
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Lowlight-2.0.0
-          path: Lowlight-2.0.0.zip
+          name: Lowlight
+          path: Lowlight.zip
           retention-days: 14
 
       - name: Publish Release Assets
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: Lowlight-2.0.0.zip
+          files: Lowlight.zip
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

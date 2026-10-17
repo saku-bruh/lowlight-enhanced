@@ -53,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         loginItem = addItem(to: menu, "Open at Login", #selector(toggleLogin))
         menu.addItem(.separator())
-        let versionItem = NSMenuItem(title: "Lowlight 2.0.0", action: nil, keyEquivalent: "")
+        let versionItem = NSMenuItem(title: "Lowlight 2.0.1", action: nil, keyEquivalent: "")
         versionItem.isEnabled = false
         menu.addItem(versionItem)
         addItem(to: menu, "Quit Lowlight", #selector(quit), key: "q")
