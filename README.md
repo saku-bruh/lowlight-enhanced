@@ -16,7 +16,7 @@ Automatic keyboard brightness keeps working when in System mode. Lowlight steps 
 
 ## Install
 
-Download the latest release (v2.0.1) from Releases, unzip it, and move `Lowlight.app` to Applications.
+Download the latest release from Releases, unzip it, and move `Lowlight.app` to Applications.
 
 Because builds are ad-hoc signed (not notarized), right-click > Open the first time, or run `xattr -cr /Applications/Lowlight.app`.
 

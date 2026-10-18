@@ -50,7 +50,6 @@ final class Dimmer {
     private var targetDuty = 0
     private var suspended = false
     private var wasIdle = false
-    private var globalEventMonitor: Any?
     private var postWakeTimers: [Timer] = []
     private var wakeTime: Date = Date()
     private var wakeWorkItem: DispatchWorkItem?
@@ -65,11 +64,13 @@ final class Dimmer {
             if UserDefaults.standard.object(forKey: Dimmer.keySystemBrightness) == nil {
                 return 0.5
             }
-            return max(0.0, min(1.0, UserDefaults.standard.float(forKey: Dimmer.keySystemBrightness)))
+            let val = UserDefaults.standard.float(forKey: Dimmer.keySystemBrightness)
+            return (val > 0.001 && val <= 1.0) ? val : 0.5
         }
         set {
-            let clamped = max(0.0, min(1.0, newValue))
-            UserDefaults.standard.set(clamped, forKey: Dimmer.keySystemBrightness)
+            if newValue > 0.001 && newValue <= 1.0 {
+                UserDefaults.standard.set(newValue, forKey: Dimmer.keySystemBrightness)
+            }
         }
     }
 
@@ -164,14 +165,6 @@ final class Dimmer {
             self?.suspend(true)
         }
 
-        // Return from keyboard idle timeout: detect user activity (key press or mouse click)
-        globalEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            guard let self, self.wasIdle else { return }
-            self.wasIdle = false
-            self.wakeTime = Date()
-            self.reapplyCurrentSetting()
-        }
-
         // Apply saved position once on launch
         applySetting(initialSetting, isLaunch: true)
     }
@@ -180,9 +173,6 @@ final class Dimmer {
         wakeWorkItem?.cancel()
         wakeWorkItem = nil
         cancelPostWakeChecks()
-        if let monitor = globalEventMonitor {
-            NSEvent.removeMonitor(monitor)
-        }
         releaseToFloor()
     }
 
@@ -222,7 +212,11 @@ final class Dimmer {
 
     func refreshSystemStatus() {
         guard setting == .system else { return }
-        savedSystemBrightness = backlight.brightness
+        if backlight.isIdleDimmed { return }
+        let b = backlight.brightness
+        if b > 0.001 {
+            savedSystemBrightness = b
+        }
         savedSystemAutoEnabled = backlight.isAutoBrightnessEnabled
     }
 
@@ -276,6 +270,7 @@ final class Dimmer {
         case .system:
             cancelPostWakeChecks()
             stopHold()
+            backlight.wakeFromIdle()
 
             let target = max(Backlight.nativeMinBrightness, min(1.0, savedSystemBrightness))
             fade(.none, to: target, ms: 200, commit: true)
@@ -317,6 +312,7 @@ final class Dimmer {
             }
             backlight.setNative(0)
         case .sub(let step):
+            backlight.wakeFromIdle()
             if backlight.isAutoBrightnessEnabled {
                 backlight.setAutoBrightnessEnabled(false)
             }
@@ -327,7 +323,16 @@ final class Dimmer {
             fade(.fastUp, to: Backlight.nativeMinBrightness, ms: ms, commit: true)
             schedule(0.04)
         case .system:
-            break
+            let target = max(Backlight.nativeMinBrightness, min(1.0, savedSystemBrightness))
+            backlight.wakeFromIdle()
+            fade(.none, to: target, ms: 200, commit: true)
+            if savedSystemAutoEnabled {
+                backlight.setAutoBrightnessEnabled(false)
+                usleep(50_000)
+                backlight.setAutoBrightnessEnabled(true)
+            } else {
+                backlight.setAutoBrightnessEnabled(false)
+            }
         }
         onStateUpdate?()
     }
@@ -391,7 +396,16 @@ final class Dimmer {
                 reapplyCurrentSetting()
             }
         case .system:
-            break
+            let target = max(Backlight.nativeMinBrightness, min(1.0, savedSystemBrightness))
+            backlight.wakeFromIdle()
+            fade(.none, to: target, ms: 200, commit: true)
+            if savedSystemAutoEnabled {
+                backlight.setAutoBrightnessEnabled(false)
+                usleep(50_000)
+                backlight.setAutoBrightnessEnabled(true)
+            } else {
+                backlight.setAutoBrightnessEnabled(false)
+            }
         }
     }
 
@@ -464,22 +478,21 @@ final class Dimmer {
         if !isRecentlyAwoken && backlight.isIdleDimmed {
             wasIdle = true
             motion = .none
-            schedule(0.5)
+            schedule(0.2)
             return
         }
 
         if wasIdle {
             wasIdle = false
+            wakeTime = Date()
             reapplyCurrentSetting()
             return
         }
 
         guard let d = backlight.duty else {
-            if motion != .fastUp {
-                let span = max(1, floorDuty - 2)
-                let ms = Int(Dimmer.approachMs * Double(span) / Double(max(1, targetDuty - 2)))
-                fade(.fastUp, to: Backlight.nativeMinBrightness, ms: ms, commit: true)
-            }
+            let span = max(1, floorDuty - 2)
+            let ms = Int(Dimmer.approachMs * Double(span) / Double(max(1, targetDuty - 2)))
+            fade(.fastUp, to: Backlight.nativeMinBrightness, ms: ms, commit: true)
             schedule(0.15)
             return
         }

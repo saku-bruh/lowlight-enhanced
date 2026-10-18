@@ -22,7 +22,7 @@ guard let backlight = Backlight() else {
         if loginOn {
             alert.informativeText += " Open at Login has been turned off."
         }
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.1"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.2"
         alert.informativeText += "\n\nLowlight \(version)"
         alert.addButton(withTitle: "Quit")
         _ = alert.runModal()

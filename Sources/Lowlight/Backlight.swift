@@ -8,6 +8,7 @@ final class Backlight {
     private typealias GetF = @convention(c) (AnyObject, Selector, UInt64) -> Float
     private typealias SetF = @convention(c) (AnyObject, Selector, Float, UInt64) -> Bool
     private typealias GetD = @convention(c) (AnyObject, Selector, UInt64) -> Double
+    private typealias SetD = @convention(c) (AnyObject, Selector, Double, UInt64) -> Bool
     private typealias SetFade = @convention(c) (AnyObject, Selector, Float, Int32, Bool, UInt64) -> Bool
     private typealias GetB = @convention(c) (AnyObject, Selector, UInt64) -> Bool
     private typealias SetB = @convention(c) (AnyObject, Selector, Bool, UInt64) -> Bool
@@ -27,6 +28,8 @@ final class Backlight {
     private let selIdleDimTime = NSSelectorFromString("idleDimTimeForKeyboard:")
     private let selAutoEnabled = NSSelectorFromString("isAutoBrightnessEnabledForKeyboard:")
     private let selEnableAuto = NSSelectorFromString("enableAutoBrightness:forKeyboard:")
+    private let selSetIdleDimTime = NSSelectorFromString("setIdleDimTime:forKeyboard:")
+    private let setIdleDimTime: SetD?
 
     init?() {
         guard dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_NOW) != nil,
@@ -49,6 +52,11 @@ final class Backlight {
         self.setBrightnessMethod = unsafeBitCast(client.method(for: selSetBrightness), to: SetF.self)
         self.setFade = unsafeBitCast(client.method(for: selFade), to: SetFade.self)
         self.getIdleDimTime = unsafeBitCast(client.method(for: selIdleDimTime), to: GetD.self)
+        if client.responds(to: NSSelectorFromString("setIdleDimTime:forKeyboard:")) {
+            self.setIdleDimTime = unsafeBitCast(client.method(for: NSSelectorFromString("setIdleDimTime:forKeyboard:")), to: SetD.self)
+        } else {
+            self.setIdleDimTime = nil
+        }
         self.pwm = pwm
         self.rootDomain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceNameMatching("IOPMrootDomain"))
     }
@@ -76,14 +84,26 @@ final class Backlight {
         return high
     }
 
+    func wakeFromIdle() {
+        let orig = getIdleDimTime(client, selIdleDimTime, keyboard)
+        if orig > 0, let setIdleDimTime {
+            _ = setIdleDimTime(client, selSetIdleDimTime, 0.0, keyboard)
+            setNative(Backlight.nativeMinBrightness)
+            _ = setIdleDimTime(client, selSetIdleDimTime, orig, keyboard)
+        } else {
+            setNative(Backlight.nativeMinBrightness)
+        }
+    }
+
     var isIdleDimmed: Bool {
+        let dimAfter = getIdleDimTime(client, selIdleDimTime, keyboard)
+        guard dimAfter > 0 else { return false }
         let hid = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
-        defer { IOObjectRelease(hid) }
+        defer { if hid != 0 { IOObjectRelease(hid) } }
         guard hid != 0,
               let ns = IORegistryEntryCreateCFProperty(hid, "HIDIdleTime" as CFString, kCFAllocatorDefault, 0)?
                 .takeRetainedValue() as? NSNumber else { return false }
-        let dimAfter = getIdleDimTime(client, selIdleDimTime, keyboard)
-        return dimAfter > 0 && ns.doubleValue / 1e9 >= dimAfter - 1
+        return ns.doubleValue / 1e9 >= dimAfter
     }
 
     var isLidClosed: Bool {
