@@ -29,7 +29,16 @@ final class Backlight {
     private let selAutoEnabled = NSSelectorFromString("isAutoBrightnessEnabledForKeyboard:")
     private let selEnableAuto = NSSelectorFromString("enableAutoBrightness:forKeyboard:")
     private let selSetIdleDimTime = NSSelectorFromString("setIdleDimTime:forKeyboard:")
+    private let selDimmed = NSSelectorFromString("isBacklightDimmedOnKeyboard:")
     private let setIdleDimTime: SetD?
+
+    private var lidPort: IONotificationPortRef?
+    private var lidNotification: io_object_t = 0
+    private var lidWasClosed = false
+    /// Called on the main queue with `true` when the lid closes and `false` when it opens.
+    var onLidChange: ((Bool) -> Void)? {
+        didSet { startLidMonitoring() }
+    }
 
     init?() {
         guard dlopen("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness", RTLD_NOW) != nil,
@@ -62,6 +71,8 @@ final class Backlight {
     }
 
     deinit {
+        if lidNotification != 0 { IOObjectRelease(lidNotification) }
+        if let lidPort { IONotificationPortDestroy(lidPort) }
         IOObjectRelease(pwm)
         IOObjectRelease(rootDomain)
     }
@@ -97,13 +108,43 @@ final class Backlight {
 
     var isIdleDimmed: Bool {
         let dimAfter = getIdleDimTime(client, selIdleDimTime, keyboard)
-        guard dimAfter > 0 else { return false }
+        guard dimAfter > 0, let idle = userIdleSeconds else { return false }
+        return idle >= dimAfter
+    }
+
+    /// True while macOS itself is holding the keyboard dimmed. Fades have no effect until `wakeFromIdle()`.
+    var isDimmedBySystem: Bool {
+        guard client.responds(to: selDimmed) else { return false }
+        return unsafeBitCast(client.method(for: selDimmed), to: GetB.self)(client, selDimmed, keyboard)
+    }
+
+    var userIdleSeconds: Double? {
         let hid = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOHIDSystem"))
         defer { if hid != 0 { IOObjectRelease(hid) } }
         guard hid != 0,
               let ns = IORegistryEntryCreateCFProperty(hid, "HIDIdleTime" as CFString, kCFAllocatorDefault, 0)?
-                .takeRetainedValue() as? NSNumber else { return false }
-        return ns.doubleValue / 1e9 >= dimAfter
+                .takeRetainedValue() as? NSNumber else { return nil }
+        return ns.doubleValue / 1e9
+    }
+
+    // With sleep disabled (e.g. Amphetamine), opening the lid posts no wake or unlock
+    // notification, so watch the clamshell state directly.
+    private func startLidMonitoring() {
+        guard lidPort == nil, rootDomain != 0, let port = IONotificationPortCreate(kIOMainPortDefault) else { return }
+        lidPort = port
+        lidWasClosed = isLidClosed
+        IONotificationPortSetDispatchQueue(port, .main)
+        IOServiceAddInterestNotification(port, rootDomain, kIOGeneralInterest, { refcon, _, _, _ in
+            guard let refcon else { return }
+            Unmanaged<Backlight>.fromOpaque(refcon).takeUnretainedValue().checkLid()
+        }, Unmanaged.passUnretained(self).toOpaque(), &lidNotification)
+    }
+
+    private func checkLid() {
+        let closed = isLidClosed
+        guard closed != lidWasClosed else { return }
+        lidWasClosed = closed
+        onLidChange?(closed)
     }
 
     var isLidClosed: Bool {

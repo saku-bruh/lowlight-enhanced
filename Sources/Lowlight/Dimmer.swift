@@ -53,6 +53,8 @@ final class Dimmer {
     private var postWakeTimers: [Timer] = []
     private var wakeTime: Date = Date()
     private var wakeWorkItem: DispatchWorkItem?
+    private var lastUndim = Date.distantPast
+    private var restoreSystemAfterLid = false
 
     // MARK: - System State Persistence
 
@@ -163,6 +165,10 @@ final class Dimmer {
         nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             self?.cancelPostWakeChecks()
             self?.suspend(true)
+        }
+
+        backlight.onLidChange = { [weak self] closed in
+            self?.handleLidChange(closed: closed)
         }
 
         // Apply saved position once on launch
@@ -339,8 +345,30 @@ final class Dimmer {
 
     // MARK: - Post-Wake Recovery Checks
 
+    private func handleLidChange(closed: Bool) {
+        if closed {
+            wakeWorkItem?.cancel()
+            cancelPostWakeChecks()
+            // Leave the keyboard alone afterwards if it was already dark in System mode.
+            restoreSystemAfterLid = setting == .system && !backlight.isDimmedBySystem && backlight.brightness > 0.001
+            if restoreSystemAfterLid { refreshSystemStatus() }
+        } else if !suspended {
+            // If the displays are asleep, the screen wake notification does this instead.
+            handleWakeOrUnlockEvent()
+        }
+    }
+
     private func handleWakeOrUnlockEvent() {
-        guard setting != .system else { return }
+        if setting == .system {
+            suspended = false
+            guard restoreSystemAfterLid, !backlight.isLidClosed else { return }
+            restoreSystemAfterLid = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                guard let self, self.setting == .system, !self.backlight.isLidClosed else { return }
+                self.reapplyCurrentSetting()
+            }
+            return
+        }
         wakeTime = Date()
         wasIdle = false
         wakeWorkItem?.cancel()
@@ -485,6 +513,14 @@ final class Dimmer {
         if wasIdle {
             wasIdle = false
             wakeTime = Date()
+            reapplyCurrentSetting()
+            return
+        }
+
+        // macOS can keep the keyboard dimmed after the user is back. Fades do nothing then.
+        if backlight.isDimmedBySystem, let idle = backlight.userIdleSeconds, idle < 2,
+           Date().timeIntervalSince(lastUndim) > 1 {
+            lastUndim = Date()
             reapplyCurrentSetting()
             return
         }

@@ -8,7 +8,7 @@ BUNDLE_ID="dev.isaacharper.lowlight"
 IDENTITY="${LOWLIGHT_SIGN_IDENTITY:-}"
 TAG="$(git -C "$ROOT" describe --tags --abbrev=0 2>/dev/null || true)"
 TAG="${TAG#v}"
-VERSION="${LOWLIGHT_VERSION:-2.0.2}"
+VERSION="${LOWLIGHT_VERSION:-2.0.3}"
 BUILD="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
 
 echo "==> Building (release)"
