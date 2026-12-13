@@ -21,7 +21,7 @@ permissions:
 jobs:
   build:
     name: Build on macOS
-    runs-on: macos-26
+    runs-on: xcode-27
 
     steps:
       - name: Checkout repository
@@ -29,12 +29,15 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Select Xcode Version
+      - name: Select newest macOS SDK
         run: |
-          XCODE_APP="$(find /Applications -maxdepth 1 -name 'Xcode*.app' | sort -V | tail -n 1)"
-          if [ -n "$XCODE_APP" ]; then
-            sudo xcode-select -s "$XCODE_APP/Contents/Developer"
-          fi
+          BEST="$(for app in /Applications/Xcode*.app; do
+            v="$(DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk macosx --show-sdk-version 2>/dev/null)" && echo "$v $app"
+          done | sort -V | tail -n 1)"
+          echo "Using SDK $BEST"
+          case "$BEST" in 27.*) ;; *) echo "::error::macOS 27 SDK not found"; exit 1 ;; esac
+          sudo xcode-select -s "${BEST#* }/Contents/Developer"
+          xcodebuild -version
 
       - name: Run Tests
         run: swift test
@@ -49,6 +52,7 @@ jobs:
           test -d Lowlight.app
           test -x Lowlight.app/Contents/MacOS/Lowlight
           codesign --verify --deep --strict Lowlight.app
+          vtool -show-build Lowlight.app/Contents/MacOS/Lowlight | grep -E 'sdk 27\.'
 
       - name: Archive Application
         run: |
