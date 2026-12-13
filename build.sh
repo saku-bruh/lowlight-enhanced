@@ -20,7 +20,11 @@ echo "==> Assembling $APP"
 pkill -x "$BIN_NAME" || true
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Library/LaunchAgents"
-cp "$BIN" "$APP/Contents/MacOS/$BIN_NAME"
+# Xcode 27's SwiftPM records the deployment target as the SDK version, and macOS picks
+# the system styling (Liquid Glass) from that field. Record the SDK really used.
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+vtool -set-build-version macos 15.0 "$SDK_VERSION" -replace -output "$APP/Contents/MacOS/$BIN_NAME" "$BIN"
+chmod +x "$APP/Contents/MacOS/$BIN_NAME"
 cp "$ROOT/Resources/AppIcon.icns" "$APP/Contents/Resources/"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
